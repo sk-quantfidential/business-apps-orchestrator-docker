@@ -1,0 +1,347 @@
+# Docker Compose Orchestration for Quantfidential Business Applications
+# Project: VAT Income & Expense Tracker with GnuCash Integration
+# Version: 1.0.0
+
+version: '3.9'
+
+# ============================================================================
+# NETWORKS
+# ============================================================================
+
+networks:
+  business-apps:
+    driver: bridge
+    ipam:
+      driver: default
+      config:
+        - subnet: 172.20.0.0/16
+          gateway: 172.20.0.1
+
+# ============================================================================
+# VOLUMES
+# ============================================================================
+
+volumes:
+  # PostgreSQL data volume
+  postgres-data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${POSTGRES_DATA_PATH:-./data/postgres}
+
+  # VAT Tracker document storage
+  vat-tracker-documents:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${VAT_TRACKER_DATA_PATH:-./data/vat-tracker/documents}
+
+  # GnuCash data (future)
+  gnucash-data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${GNUCASH_DATA_PATH:-./data/gnucash}
+
+# ============================================================================
+# SERVICES
+# ============================================================================
+
+services:
+
+  # ==========================================================================
+  # PostgreSQL Database Service
+  # ==========================================================================
+
+  postgres:
+    image: postgres:17-alpine
+    container_name: business-apps-postgres
+    hostname: postgres
+    restart: unless-stopped
+
+    # Network Configuration
+    networks:
+      business-apps:
+        ipv4_address: 172.20.0.20
+
+    # Port Mapping (exposed for development)
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+
+    # Environment Variables
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-business_apps}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-admin}
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=en_US.UTF-8"
+
+      # Performance Tuning
+      POSTGRES_SHARED_BUFFERS: ${POSTGRES_SHARED_BUFFERS:-256MB}
+      POSTGRES_EFFECTIVE_CACHE_SIZE: ${POSTGRES_EFFECTIVE_CACHE_SIZE:-1GB}
+      POSTGRES_MAX_CONNECTIONS: ${POSTGRES_MAX_CONNECTIONS:-100}
+
+    # Volume Mounts
+    volumes:
+      # Data persistence
+      - postgres-data:/var/lib/postgresql/data
+
+      # Initialization scripts (run in alphabetical order)
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+
+      # Custom PostgreSQL configuration (optional)
+      # - ./postgres/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+
+    # Health Check
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-business_apps}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+    # Resource Limits (adjust based on available resources)
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 2G
+        reservations:
+          cpus: '0.5'
+          memory: 512M
+
+    # Logging
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ==========================================================================
+  # VAT Income & Expense Tracker Service
+  # ==========================================================================
+
+  vat-tracker:
+    build:
+      context: ../vat-income-expense-tracker-js
+      dockerfile: Dockerfile
+      args:
+        NODE_VERSION: ${NODE_VERSION:-22}
+    container_name: business-apps-vat-tracker
+    hostname: vat-tracker
+    restart: unless-stopped
+
+    # Network Configuration
+    networks:
+      business-apps:
+        ipv4_address: 172.20.0.30
+
+    # Port Mapping
+    ports:
+      - "${VAT_TRACKER_PORT:-3004}:3004"
+
+    # Environment Variables
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      PORT: 3004
+
+      # Database Connection
+      DATABASE_URL: postgresql://${VAT_APP_USER:-vat_app}:${VAT_APP_PASSWORD:-vat_app_password}@postgres:5432/${POSTGRES_DB:-business_apps}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-business_apps}
+      POSTGRES_USER: ${VAT_APP_USER:-vat_app}
+      POSTGRES_PASSWORD: ${VAT_APP_PASSWORD:-vat_app_password}
+
+      # Application Settings
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:3004}
+
+      # Anthropic Claude API (for document extraction)
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+
+      # Storage Paths
+      DOCUMENT_STORAGE_PATH: /app/data/documents
+      PDF_STORAGE_PATH: /app/data/documents
+      YAML_STORAGE_PATH: /app/data/documents
+
+    # Volume Mounts
+    volumes:
+      # Document storage (persistent)
+      - vat-tracker-documents:/app/data/documents
+
+      # Hot reload for development (bind mount source code)
+      # Uncomment for development mode:
+      # - ../vat-income-expense-tracker-js/src:/app/src:ro
+      # - ../vat-income-expense-tracker-js/public:/app/public:ro
+
+    # Dependencies
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+    # Health Check
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:3004/api/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+    # Resource Limits
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1G
+        reservations:
+          cpus: '0.25'
+          memory: 256M
+
+    # Logging
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ==========================================================================
+  # GnuCash Bridge Service (Future - Placeholder)
+  # ==========================================================================
+
+  # gnucash-bridge:
+  #   build:
+  #     context: ../gnucash-bridge
+  #     dockerfile: Dockerfile
+  #   container_name: business-apps-gnucash-bridge
+  #   hostname: gnucash-bridge
+  #   restart: unless-stopped
+  #
+  #   networks:
+  #     business-apps:
+  #       ipv4_address: 172.20.0.40
+  #
+  #   ports:
+  #     - "${GNUCASH_BRIDGE_PORT:-8080}:8080"
+  #
+  #   environment:
+  #     # GnuCash Database Connection
+  #     GNUCASH_DB_URL: postgresql://${GNUCASH_USER:-gnucash_user}:${GNUCASH_PASSWORD:-gnucash_password}@postgres:5432/${POSTGRES_DB:-business_apps}
+  #
+  #     # VAT Tracker Database Connection (for sync)
+  #     VAT_TRACKER_DB_URL: postgresql://${VAT_APP_USER:-vat_app}:${VAT_APP_PASSWORD:-vat_app_password}@postgres:5432/${POSTGRES_DB:-business_apps}
+  #
+  #   depends_on:
+  #     postgres:
+  #       condition: service_healthy
+  #
+  #   healthcheck:
+  #     test: ["CMD-SHELL", "curl -f http://localhost:8080/health || exit 1"]
+  #     interval: 30s
+  #     timeout: 10s
+  #     retries: 3
+  #     start_period: 30s
+
+  # ==========================================================================
+  # GnuCash Desktop (Optional - VNC Access)
+  # ==========================================================================
+
+  # gnucash-desktop:
+  #   image: lscr.io/linuxserver/gnucash:latest
+  #   container_name: business-apps-gnucash-desktop
+  #   hostname: gnucash-desktop
+  #   restart: unless-stopped
+  #
+  #   networks:
+  #     business-apps:
+  #       ipv4_address: 172.20.0.50
+  #
+  #   ports:
+  #     - "${GNUCASH_VNC_PORT:-5800}:5800"   # Web UI
+  #     - "${GNUCASH_VNC_PORT_ALT:-5900}:5900"  # VNC
+  #
+  #   environment:
+  #     PUID: 1000
+  #     PGID: 1000
+  #     TZ: Europe/London
+  #
+  #     # GnuCash PostgreSQL Connection
+  #     GNUCASH_CONNECTION_STRING: postgresql://${GNUCASH_USER:-gnucash_user}:${GNUCASH_PASSWORD:-gnucash_password}@postgres:5432/${POSTGRES_DB:-business_apps}
+  #
+  #   volumes:
+  #     - gnucash-data:/config
+  #
+  #   depends_on:
+  #     postgres:
+  #       condition: service_healthy
+
+# ============================================================================
+# USAGE INSTRUCTIONS
+# ============================================================================
+
+# Start all services:
+#   docker-compose up -d
+
+# Start specific service:
+#   docker-compose up -d postgres
+#   docker-compose up -d vat-tracker
+
+# View logs:
+#   docker-compose logs -f
+#   docker-compose logs -f vat-tracker
+#   docker-compose logs -f postgres
+
+# Stop all services:
+#   docker-compose down
+
+# Stop and remove volumes (⚠️  DATA LOSS):
+#   docker-compose down -v
+
+# Rebuild services:
+#   docker-compose build
+#   docker-compose up -d --build
+
+# Check service health:
+#   docker-compose ps
+
+# Execute command in service:
+#   docker-compose exec postgres psql -U postgres -d business_apps
+#   docker-compose exec vat-tracker /bin/sh
+
+# View resource usage:
+#   docker stats
+
+# ============================================================================
+# DEVELOPMENT vs PRODUCTION
+# ============================================================================
+
+# Development Mode:
+# - Use .env file for local configuration
+# - Enable hot reload by uncommenting volume mounts
+# - Expose ports for debugging
+# - Use lower resource limits
+
+# Production Mode:
+# - Use environment-specific .env.production
+# - Disable port exposure (use reverse proxy)
+# - Increase resource limits
+# - Enable SSL/TLS for PostgreSQL
+# - Use secrets management for passwords
+# - Set restart: always for all services
+
+# ============================================================================
+# MAINTENANCE
+# ============================================================================
+
+# Backup PostgreSQL:
+#   docker-compose exec postgres pg_dump -U postgres business_apps > backup.sql
+
+# Restore PostgreSQL:
+#   docker-compose exec -T postgres psql -U postgres business_apps < backup.sql
+
+# Check PostgreSQL health:
+#   docker-compose exec postgres psql -U postgres -d business_apps -c "SELECT * FROM public.database_health_check();"
+
+# View database stats:
+#   docker-compose exec postgres psql -U postgres -d business_apps -c "SELECT * FROM public.database_stats;"
